@@ -1,1 +1,391 @@
-undefined
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tasa-arvosuunnitelma – Töölön Vire</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: Georgia, serif; background: #F5EFE4; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    const AZURE_CLIENT_ID = "046fc6a3-6cfe-4f3e-a346-a1a6d4f4fcd9";
+    const ONEDRIVE_FOLDER  = "Töölön Vire/Tasa-arvosuunnitelmat";
+    const GRAPH_SCOPES     = ["Files.ReadWrite", "User.Read"];
+
+    const C = {
+      cream: "#F5EFE4", green: "#3A5741", burgundy: "#5C2B38",
+      olive: "#8B8C5A", creamDark: "#EDE5D8",
+      text: "#1A1A1A", muted: "#7A7060", white: "#ffffff",
+    };
+
+    const STEPS = ["Yritystiedot", "Henkilöstö", "Toimenpiteet", "Tallelna"];
+
+    function loadMsal() {
+      return new Promise((resolve, reject) => {
+        if (window.msal) return resolve(window.msal);
+        const s = document.createElement("script");
+        s.src = "https://cdnjs.cloudflare.com/ajax/libs/msal-browser/3.7.1/msal-browser.min.js";
+        s.onload = () => resolve(window.msal);
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    }
+
+    async function ensureFolder(token, folderPath) {
+      const parts = folderPath.split("/").filter(Boolean);
+      let currentPath = "/drive/root";
+      for (const part of parts) {
+        const checkRes = await fetch(
+          `https://graph.microsoft.com/v1.0/me${currentPath}:/${encodeURIComponent(part)}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (checkRes.status === 404) {
+          const parentRes = await fetch(`https://graph.microsoft.com/v1.0/me${currentPath}`,
+            { headers: { Authorization: `Bearer ${token}` } });
+          const parentData = await parentRes.json();
+          const parentId = currentPath === "/drive/root" ? "root" : parentData.id;
+          await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${parentId}/children`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ name: part, folder: {}, "@microsoft.graph.conflictBehavior": "rename" }),
+          });
+        }
+        currentPath = `${currentPath}:/${encodeURIComponent(part)}:`;
+      }
+      return currentPath;
+    }
+
+    async function uploadToOneDrive(token, yritysNimi, fileName, htmlContent) {
+      const customerFolder = `${ONEDRIVE_FOLDER}/${yritysNimi}`;
+      await ensureFolder(token, customerFolder);
+      const blob = new Blob([htmlContent], { type: "application/msword;charset=utf-8" });
+      const uploadPath = `${customerFolder}/${fileName}`;
+      const res = await fetch(
+        `https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURIComponent(uploadPath)}:/content`,
+        { method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/msword" }, body: blob }
+      );
+      if (!res.ok) throw new Error(`Lataus epäonnistui: ${res.status}`);
+      return await res.json();
+    }
+
+    function formatDate(str) {
+      if (!str) return "–";
+      return new Date(str).toLocaleDateString("fi-FI");
+    }
+
+    function generateDoc(d) {
+      const row = (l, v) => `<tr><td style="width:35%;background:#EDE5D8;padding:5pt 8pt;font-weight:bold">${l}</td><td style="padding:5pt 8pt">${v||"–"}</td></tr>`;
+      const sec = (t, c) => c ? `<h2 style="color:#3A5741;border-bottom:1px solid #8B8C5A;padding-bottom:4pt;margin-top:16pt">${t}</h2><p style="line-height:1.6">${c.replace(/\n/g,"<br>")}</p>` : "";
+      return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{font-family:Georgia,serif;font-size:11pt;color:#1A1A1A;margin:2cm 2.5cm}
+h1{font-size:18pt;color:#3A5741;border-bottom:2px solid #8B8C5A;padding-bottom:6pt}
+table{width:100%;border-collapse:collapse;margin:8pt 0}
+th{background:#3A5741;color:white;padding:5pt 8pt;text-align:left}
+td{padding:5pt 8pt;border-bottom:1px solid #EDE5D8}
+</style></head><body>
+<p style="font-size:9pt;color:#7A7060;letter-spacing:2pt">TÖÖLÖN VIRE</p>
+<h1>Tasa-arvosuunnitelma</h1>
+<p style="font-style:italic;color:#7A7060">${d.yritysNimi||"–"} · Kausi ${d.kausi||"–"}</p>
+<table>${row("Yritys",d.yritysNimi)}${row("Y-tunnus",d.yTunnus)}${row("Toimiala",d.toimiala)}${row("Osoite",d.osoite)}${row("Vastuuhenkilö",d.vastuuhenkilo)}${row("Laadittu",formatDate(d.pvm))}</table>
+<h2 style="color:#3A5741;border-bottom:1px solid #8B8C5A;padding-bottom:4pt;margin-top:16pt">1. Henkilöstörakenne</h2>
+<table><tr><th>Ryhmä</th><th>Naisia</th><th>Miehiä</th><th>Yhteensä</th></tr>
+<tr><td>Johto</td><td>${d.johtN||"–"}</td><td>${d.johtM||"–"}</td><td>${(+d.johtN||0)+(+d.johtM||0)||"–"}</td></tr>
+<tr><td>Esimiehet</td><td>${d.esimN||"–"}</td><td>${d.esimM||"–"}</td><td>${(+d.esimN||0)+(+d.esimM||0)||"–"}</td></tr>
+<tr><td>Asiantuntijat</td><td>${d.asN||"–"}</td><td>${d.asM||"–"}</td><td>${(+d.asN||0)+(+d.asM||0)||"–"}</td></tr>
+<tr style="font-weight:bold"><td>Kaikki</td><td>${d.hlN||"–"}</td><td>${d.hlM||"–"}</td><td>${d.hlYht||"–"}</td></tr></table>
+<h2 style="color:#3A5741;border-bottom:1px solid #8B8C5A;padding-bottom:4pt;margin-top:16pt">2. Palkkakartoitus</h2>
+<p><strong>Tehty:</strong> ${d.palkkaKart}${d.palkkaKartPvm?" ("+formatDate(d.palkkaKartPvm)+")":""}</p>
+${d.palkkaHav?`<p><strong>Havainnot:</strong><br>${d.palkkaHav.replace(/\n/g,"<br>")}</p>`:""}
+${d.palkkaToim?`<p><strong>Toimenpiteet:</strong><br>${d.palkkaToim.replace(/\n/g,"<br>")}</p>`:""}
+<h2 style="color:#3A5741;border-bottom:1px solid #8B8C5A;padding-bottom:4pt;margin-top:16pt">3. Toimenpiteet</h2>
+${sec("Rekrytointi ja valinta",d.rekry)}${sec("Koulutus ja uralla eteneminen",d.koulutus)}
+${sec("Työehdot ja työkuorma",d.tyoehdot)}${sec("Työn ja perheen yhteensovittaminen",d.perhe)}
+${sec("Häirintä ja epäasiallinen kohtelu",d.hairinta)}
+<h2 style="color:#3A5741;border-bottom:1px solid #8B8C5A;padding-bottom:4pt;margin-top:16pt">4. Seuranta</h2>
+${d.seuranta?`<p>${d.seuranta.replace(/\n/g,"<br>")}</p>`:""}
+<p><strong>Seuraava tarkistus:</strong> ${formatDate(d.seurPvm)}</p>
+<div style="margin-top:40pt;border-top:1px solid #8B8C5A;padding-top:16pt;display:flex;gap:60pt">
+<div><div style="border-bottom:1px solid #000;width:200pt;margin-bottom:4pt"> </div><div style="font-size:10pt">Työnantaja / ${d.vastuuhenkilo||""}<br>${formatDate(d.pvm)}</div></div>
+<div><div style="border-bottom:1px solid #000;width:200pt;margin-bottom:4pt"> </div><div style="font-size:10pt">Henkilöstön edustaja<br>${formatDate(d.pvm)}</div></div></div>
+<p style="margin-top:24pt;font-size:9pt;color:#7A7060">Töölön Vire Oy · Human Results, not Human Resources · ${formatDate(d.pvm)}</p>
+</body></html>`;
+    }
+
+    const Input = ({ label, value, onChange, type="text", placeholder="" }) => (
+      <div style={{marginBottom:14}}>
+        <label style={{display:"block",fontSize:10,letterSpacing:1.2,textTransform:"uppercase",color:C.muted,marginBottom:4}}>{label}</label>
+        <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+          style={{width:"100%",padding:"9px 11px",border:`1px solid ${C.olive}55`,borderRadius:4,background:C.white,fontSize:13,color:C.text,outline:"none",fontFamily:"inherit"}}
+          onFocus={e=>e.target.style.borderColor=C.green} onBlur={e=>e.target.style.borderColor=`${C.olive}55`} />
+      </div>
+    );
+
+    const Textarea = ({ label, value, onChange, rows=3, helper }) => (
+      <div style={{marginBottom:14}}>
+        <label style={{display:"block",fontSize:10,letterSpacing:1.2,textTransform:"uppercase",color:C.muted,marginBottom:4}}>{label}</label>
+        {helper && <p style={{fontSize:11,color:C.muted,fontStyle:"italic",marginBottom:5,marginTop:0}}>{helper}</p>}
+        <textarea value={value} onChange={e=>onChange(e.target.value)} rows={rows}
+          style={{width:"100%",padding:"9px 11px",border:`1px solid ${C.olive}55`,borderRadius:4,background:C.white,fontSize:13,color:C.text,resize:"vertical",outline:"none",fontFamily:"inherit"}}
+          onFocus={e=>e.target.style.borderColor=C.green} onBlur={e=>e.target.style.borderColor=`${C.olive}55`} />
+      </div>
+    );
+
+    const Row2 = ({children}) => <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}>{children}</div>;
+    const SectionH = ({children}) => (
+      <div style={{fontSize:11,fontWeight:"bold",color:C.green,letterSpacing:1,textTransform:"uppercase",
+        borderBottom:`1px solid ${C.olive}44`,paddingBottom:5,margin:"20px 0 12px"}}>{children}</div>
+    );
+
+    function Step1({d,s}) {
+      return <>
+        <SectionH>Perustiedot</SectionH>
+        <Row2><Input label="Yrityksen nimi *" value={d.yritysNimi} onChange={v=>s("yritysNimi",v)} />
+        <Input label="Y-tunnus *" value={d.yTunnus} onChange={v=>s("yTunnus",v)} placeholder="1234567-8" /></Row2>
+        <Row2><Input label="Toimiala" value={d.toimiala} onChange={v=>s("toimiala",v)} />
+        <Input label="Osoite" value={d.osoite} onChange={v=>s("osoite",v)} /></Row2>
+        <Row2><Input label="Suunnitelmakausi" value={d.kausi} onChange={v=>s("kausi",v)} placeholder="2026–2028" />
+        <Input label="Laadintapvm" type="date" value={d.pvm} onChange={v=>s("pvm",v)} /></Row2>
+        <Input label="Vastuuhenkilö" value={d.vastuuhenkilo} onChange={v=>s("vastuuhenkilo",v)} />
+      </>;
+    }
+
+    function Step2({d,s}) {
+      return <>
+        <SectionH>Henkilöstömäärä</SectionH>
+        <Row2><Input label="Yhteensä" type="number" value={d.hlYht} onChange={v=>s("hlYht",v)} /><div/></Row2>
+        <Row2><Input label="Naisia" type="number" value={d.hlN} onChange={v=>s("hlN",v)} />
+        <Input label="Miehiä" type="number" value={d.hlM} onChange={v=>s("hlM",v)} /></Row2>
+        <SectionH>Rakenne</SectionH>
+        <div style={{background:C.creamDark,borderRadius:6,padding:"12px 14px"}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,alignItems:"center"}}>
+            {["Ryhmä","Naisia","Miehiä"].map(h=><div key={h} style={{fontSize:10,color:C.muted,textTransform:"uppercase",letterSpacing:1}}>{h}</div>)}
+            {[["Johto","johtN","johtM"],["Esimiehet","esimN","esimM"],["Asiantuntijat","asN","asM"]].map(([lbl,nk,mk])=>[
+              <div key={lbl} style={{fontSize:13,color:C.text}}>{lbl}</div>,
+              <input key={nk} type="number" value={d[nk]} onChange={e=>s(nk,e.target.value)}
+                style={{padding:"6px 8px",border:`1px solid ${C.olive}44`,borderRadius:4,fontSize:13,fontFamily:"inherit",width:"100%"}} />,
+              <input key={mk} type="number" value={d[mk]} onChange={e=>s(mk,e.target.value)}
+                style={{padding:"6px 8px",border:`1px solid ${C.olive}44`,borderRadius:4,fontSize:13,fontFamily:"inherit",width:"100%"}} />,
+            ])}
+          </div>
+        </div>
+        <SectionH>Palkkakartoitus</SectionH>
+        <div style={{marginBottom:12}}>
+          <label style={{fontSize:10,letterSpacing:1.2,textTransform:"uppercase",color:C.muted,display:"block",marginBottom:8}}>Tehty?</label>
+          <div style={{display:"flex",gap:16}}>
+            {["kyllä","ei","osittain"].map(v=>(
+              <label key={v} style={{display:"flex",alignItems:"center",gap:6,fontSize:13,cursor:"pointer"}}>
+                <input type="radio" value={v} checked={d.palkkaKart===v} onChange={()=>s("palkkaKart",v)} style={{accentColor:C.green}} />
+                {v.charAt(0).toUpperCase()+v.slice(1)}
+              </label>
+            ))}
+          </div>
+        </div>
+        {d.palkkaKart!=="ei" && <Input label="Ajankohta" type="date" value={d.palkkaKartPvm} onChange={v=>s("palkkaKartPvm",v)} />}
+        <Textarea label="Havainnot" value={d.palkkaHav} onChange={v=>s("palkkaHav",v)} helper="Havaitut palkkaerot ja syyt" />
+        <Textarea label="Toimenpiteet" value={d.palkkaToim} onChange={v=>s("palkkaToim",v)} />
+      </>;
+    }
+
+    function Step3({d,s}) {
+      return <>
+        {[["Rekrytointi ja valinta","rekry","Esim. sukupuolineutraalit ilmoitukset"],
+          ["Koulutus ja uralla eteneminen","koulutus","Tasapuolinen pääsy koulutuksiin"],
+          ["Työehdot ja työkuorma","tyoehdot","Etätyö, joustot, työkuorman jakautuminen"],
+          ["Työn ja perheen yhteensovittaminen","perhe","Perhevapaat sukupuolesta riippumatta"],
+          ["Häirintä ja epäasiallinen kohtelu","hairinta","Menettelytavat häirintätapauksissa"],
+        ].map(([lbl,key,helper])=>(
+          <div key={key}><SectionH>{lbl}</SectionH>
+          <Textarea label="Toimenpiteet" value={d[key]} onChange={v=>s(key,v)} helper={helper} /></div>
+        ))}
+        <SectionH>Seuranta</SectionH>
+        <Textarea label="Seurantamenetelmät" value={d.seuranta} onChange={v=>s("seuranta",v)} rows={2} />
+        <Input label="Seuraava tarkistus" type="date" value={d.seurPvm} onChange={v=>s("seurPvm",v)} />
+      </>;
+    }
+
+    function StepSave({data}) {
+      const [msalInstance, setMsalInstance] = useState(null);
+      const [account, setAccount] = useState(null);
+      const [status, setStatus] = useState("idle");
+      const [message, setMessage] = useState("");
+      const [fileUrl, setFileUrl] = useState("");
+      const [msalReady, setMsalReady] = useState(false);
+      const [msalError, setMsalError] = useState("");
+
+      useEffect(() => {
+        loadMsal().then(msalLib => {
+          try {
+            const instance = new msalLib.PublicClientApplication({
+              auth: { clientId: AZURE_CLIENT_ID, authority: "https://login.microsoftonline.com/common", redirectUri: window.location.origin },
+              cache: { cacheLocation: "sessionStorage" },
+            });
+            instance.initialize().then(() => {
+              setMsalInstance(instance);
+              const accounts = instance.getAllAccounts();
+              if (accounts.length > 0) setAccount(accounts[0]);
+              setMsalReady(true);
+            });
+          } catch(e) { setMsalError(e.message); }
+        }).catch(() => setMsalError("MSAL-kirjaston lataus epäonnistui"));
+      }, []);
+
+      const login = async () => {
+        setStatus("loading");
+        try {
+          const result = await msalInstance.loginPopup({ scopes: GRAPH_SCOPES });
+          setAccount(result.account);
+          setStatus("idle");
+        } catch(e) { setStatus("error"); setMessage(e.message); }
+      };
+
+      const save = async () => {
+        setStatus("loading"); setMessage("Haetaan tunnistetta...");
+        try {
+          const tokenRes = await msalInstance.acquireTokenSilent({ scopes: GRAPH_SCOPES, account })
+            .catch(() => msalInstance.acquireTokenPopup({ scopes: GRAPH_SCOPES, account }));
+          const token = tokenRes.accessToken;
+          const safeNimi = (data.yritysNimi||"asiakas").replace(/[^a-zA-Z0-9äöåÄÖÅ\-_ ]/g,"");
+          const fileName = `tasa-arvosuunnitelma_${safeNimi.replace(/\s+/g,"_").toLowerCase()}_${data.pvm||"2026"}.doc`;
+          setMessage(`Tallennetaan: ${fileName}`);
+          const result = await uploadToOneDrive(token, safeNimi, fileName, generateDoc(data));
+          setFileUrl(result.webUrl||"");
+          setStatus("success"); setMessage(`Tallennettu: ${fileName}`);
+        } catch(e) { setStatus("error"); setMessage(`Virhe: ${e.message}`); }
+      };
+
+      if (status === "success") return (
+        <div style={{textAlign:"center",padding:"20px 0"}}>
+          <div style={{fontSize:48,marginBottom:12}}>✓</div>
+          <h3 style={{color:C.green,margin:"0 0 8px"}}>Tallennettu OneDriveen</h3>
+          <p style={{color:C.muted,fontSize:13,marginBottom:16}}>{message}</p>
+          <p style={{fontSize:12,color:C.muted}}>📁 OneDrive / {ONEDRIVE_FOLDER} / {data.yritysNimi}</p>
+          {fileUrl && <a href={fileUrl} target="_blank" rel="noreferrer"
+            style={{display:"inline-block",marginTop:12,padding:"10px 22px",background:"#0078D4",color:C.white,borderRadius:5,textDecoration:"none",fontSize:13,fontWeight:"bold"}}>
+            Avaa OneDrivessa →</a>}
+          <div style={{marginTop:20}}>
+            <button onClick={()=>{setStatus("idle");setMessage("");}}
+              style={{padding:"8px 18px",background:"transparent",border:`1px solid ${C.olive}66`,borderRadius:5,cursor:"pointer",fontSize:12,fontFamily:"inherit",color:C.text}}>
+              Tallenna uusi asiakas</button>
+          </div>
+        </div>
+      );
+
+      return (
+        <div>
+          <div style={{background:C.creamDark,borderRadius:8,padding:"16px 20px",marginBottom:20}}>
+            <div style={{fontSize:11,color:C.muted,textTransform:"uppercase",letterSpacing:1,marginBottom:8}}>Yhteenveto</div>
+            {[["Yritys",data.yritysNimi],["Y-tunnus",data.yTunnus],["Kausi",data.kausi],
+              ["Henkilöstö",data.hlYht?`${data.hlYht} hlö`:"–"],["Vastuuhenkilö",data.vastuuhenkilo],
+              ["Kohde",`${ONEDRIVE_FOLDER} / ${data.yritysNimi||"?"}`]
+            ].map(([k,v])=>(
+              <div key={k} style={{display:"flex",gap:12,marginBottom:5}}>
+                <span style={{fontSize:11,color:C.muted,minWidth:110,textTransform:"uppercase",letterSpacing:0.8}}>{k}</span>
+                <span style={{fontSize:13,color:v?C.text:C.muted,fontStyle:v?"normal":"italic"}}>{v||"–"}</span>
+              </div>
+            ))}
+          </div>
+          {msalError && <div style={{background:"#FFF0F0",border:`1px solid ${C.burgundy}55`,borderRadius:6,padding:"10px 14px",marginBottom:14,fontSize:12,color:C.burgundy}}>{msalError}</div>}
+          {status==="error" && <div style={{background:"#FFF0F0",border:`1px solid ${C.burgundy}55`,borderRadius:6,padding:"10px 14px",marginBottom:14,fontSize:12,color:C.burgundy}}>{message}</div>}
+          {!account ? (
+            <div>
+              <p style={{fontSize:13,color:C.muted,marginBottom:14,fontStyle:"italic"}}>Kirjaudu Microsoft-tilillä tallentaaksesi OneDriveen.</p>
+              <button onClick={login} disabled={!msalReady||status==="loading"}
+                style={{display:"flex",alignItems:"center",gap:10,padding:"12px 22px",background:"#0078D4",color:C.white,border:"none",borderRadius:6,cursor:msalReady?"pointer":"not-allowed",fontSize:14,fontWeight:"bold",fontFamily:"inherit"}}>
+                <svg width="18" height="18" viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+                {!msalReady?"Ladataan...":"Kirjaudu Microsoft-tilillä"}
+              </button>
+            </div>
+          ) : (
+            <div>
+              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:"#E8F0FE",borderRadius:6,padding:"10px 14px",marginBottom:16}}>
+                <div style={{fontSize:13,color:"#0078D4"}}>✓ Kirjautunut: <strong>{account.username}</strong></div>
+                <button onClick={()=>{msalInstance?.logoutPopup();setAccount(null);}}
+                  style={{fontSize:11,color:C.muted,background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}}>Vaihda tili</button>
+              </div>
+              <button onClick={save} disabled={status==="loading"||!data.yritysNimi}
+                style={{width:"100%",padding:"14px",background:status==="loading"?C.olive:C.green,color:C.white,border:"none",borderRadius:6,cursor:status==="loading"?"not-allowed":"pointer",fontSize:14,fontWeight:"bold",fontFamily:"inherit"}}>
+                {status==="loading"?`⏳ ${message||"Tallennetaan..."}`:"↑ Tallenna OneDriveen"}
+              </button>
+              <p style={{fontSize:11,color:C.muted,textAlign:"center",marginTop:8,fontStyle:"italic"}}>
+                Kohde: OneDrive / {ONEDRIVE_FOLDER} / {data.yritysNimi||"?"}
+              </p>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const initData = {
+      yritysNimi:"", yTunnus:"", toimiala:"", osoite:"",
+      kausi:`${new Date().getFullYear()}–${new Date().getFullYear()+2}`,
+      pvm:new Date().toISOString().split("T")[0], vastuuhenkilo:"",
+      hlYht:"", hlN:"", hlM:"", johtN:"", johtM:"", esimN:"", esimM:"", asN:"", asM:"",
+      palkkaKart:"kyllä", palkkaKartPvm:"", palkkaHav:"", palkkaToim:"",
+      rekry:"", koulutus:"", tyoehdot:"", perhe:"", hairinta:"", seuranta:"", seurPvm:"",
+    };
+
+    function App() {
+      const [step, setStep] = useState(1);
+      const [data, setData] = useState(initData);
+      const set = (k,v) => setData(p=>({...p,[k]:v}));
+      const stepComponents = [Step1, Step2, Step3, StepSave];
+      const StepComp = stepComponents[step-1];
+
+      return (
+        <div style={{minHeight:"100vh",background:C.cream,fontFamily:"Georgia, serif"}}>
+          <div style={{background:C.green}}>
+            <div style={{maxWidth:700,margin:"0 auto",padding:"14px 24px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <div>
+                <div style={{fontSize:9,letterSpacing:3,color:`${C.olive}bb`,textTransform:"uppercase"}}>TÖÖLÖN VIRE</div>
+                <div style={{fontSize:16,color:C.white,fontWeight:"bold",marginTop:1}}>Tasa-arvosuunnitelma</div>
+              </div>
+              <div style={{fontSize:10,color:`${C.olive}99`,textTransform:"uppercase",letterSpacing:1}}>HR-työkalu</div>
+            </div>
+          </div>
+          <div style={{background:C.creamDark,borderBottom:`1px solid ${C.olive}33`}}>
+            <div style={{maxWidth:700,margin:"0 auto",display:"flex"}}>
+              {STEPS.map((lbl,i)=>(
+                <div key={i} onClick={()=>i+1<step&&setStep(i+1)}
+                  style={{flex:1,padding:"11px 6px",textAlign:"center",cursor:i+1<step?"pointer":"default",
+                    borderBottom:step===i+1?`3px solid ${C.burgundy}`:"3px solid transparent"}}>
+                  <div style={{fontSize:9,color:step>=i+1?C.burgundy:C.muted,textTransform:"uppercase",letterSpacing:1}}>{String(i+1).padStart(2,"0")}</div>
+                  <div style={{fontSize:11,color:step>=i+1?C.text:C.muted,marginTop:2}}>{lbl}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div style={{maxWidth:700,margin:"0 auto",padding:"28px 20px"}}>
+            <div style={{background:C.white,borderRadius:8,padding:"24px 28px",boxShadow:"0 2px 12px rgba(0,0,0,0.06)"}}>
+              <StepComp d={data} s={set} data={data} />
+            </div>
+            {step<4 && (
+              <div style={{display:"flex",justifyContent:"space-between",marginTop:18}}>
+                <button onClick={()=>setStep(s=>s-1)} disabled={step===1}
+                  style={{padding:"10px 22px",border:`1px solid ${C.olive}66`,background:"transparent",borderRadius:5,
+                    cursor:step===1?"not-allowed":"pointer",fontSize:13,color:step===1?C.muted:C.text,fontFamily:"inherit"}}>
+                  ← Edellinen</button>
+                <button onClick={()=>setStep(s=>s+1)} disabled={!data.yritysNimi}
+                  style={{padding:"10px 26px",background:data.yritysNimi?C.green:C.olive,border:"none",borderRadius:5,
+                    cursor:data.yritysNimi?"pointer":"not-allowed",fontSize:13,color:C.white,fontWeight:"bold",fontFamily:"inherit"}}>
+                  Seuraava →</button>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
